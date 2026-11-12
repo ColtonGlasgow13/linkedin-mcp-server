@@ -120,10 +120,16 @@ _LOAD_MORE_JS = """({ labels }) => {
     const main = document.querySelector('main');
     if (!main) return null;
     const normalize = value => (value || '').replace(/\\s+/g, ' ').trim();
-    const button = Array.from(main.querySelectorAll('button')).find(
+    window.scrollTo(0, document.body.scrollHeight);
+    const buttons = Array.from(main.querySelectorAll('button'))
+        .filter(candidate => !candidate.disabled);
+    const button = buttons.find(
         candidate => labels.includes(normalize(candidate.innerText))
             && !candidate.disabled
-    );
+    ) || buttons.find(candidate => {
+        const text = normalize(candidate.innerText || candidate.getAttribute('aria-label'));
+        return labels.some(label => text.startsWith(label));
+    });
     if (!button) return null;
     const before = main.innerText.length;
     button.click();
