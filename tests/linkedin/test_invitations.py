@@ -195,7 +195,7 @@ class TestGetPendingInvitations:
 
 
 class TestLoadMoreCards:
-    """The manager pages with a button, ten cards a click."""
+    """The manager pages with a button or an inner infinite scroll, ten cards a step."""
 
     @staticmethod
     def _run(*answers: Any) -> AsyncMock:
@@ -225,16 +225,30 @@ class TestLoadMoreCards:
         assert loaded == 1
         assert run.await_count == 3
 
-    async def test_stops_when_a_click_loads_nothing(self, mock_page):
-        run = self._run(100, 100)
+    async def test_stops_when_a_step_loads_nothing_after_a_second_pause(
+        self, mock_page
+    ):
+        run = self._run(100, 100, 100)
+        with (
+            patch.object(PageSession, "run_on_linkedin", run),
+            patch.object(PageSession, "delay", new_callable=AsyncMock) as delay,
+        ):
+            loaded = await _reader(mock_page)._load_more_cards(500)
+
+        assert loaded == 0
+        assert run.await_count == 3
+        assert delay.await_count == 2
+
+    async def test_a_slow_scroll_load_counts_after_the_second_pause(self, mock_page):
+        run = self._run(100, 100, 180, None)
         with (
             patch.object(PageSession, "run_on_linkedin", run),
             patch.object(PageSession, "delay", new_callable=AsyncMock),
         ):
             loaded = await _reader(mock_page)._load_more_cards(500)
 
-        assert loaded == 0
-        assert run.await_count == 2
+        assert loaded == 1
+        assert run.await_count == 4
 
     async def test_a_single_page_limit_never_clicks(self, mock_page):
         run = self._run()

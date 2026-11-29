@@ -109,18 +109,21 @@ _CARD_NAMES_JS = """() => {
 }"""
 
 
-# The manager renders ten cards and a "Load more" button, not an infinite
-# scroll: measured live on the sent page 2026-10-12 (45 pending, 10 rendered
-# after scrolling). The button carries no attribute that tells it apart from
-# the card buttons, so its visible text is the only signal. The browser locale
-# is forced to en-US (see BrowserManager); any other locale finds no button
-# and the read stops at the first ten cards rather than clicking a guess.
+# The manager first rendered ten cards and a "Load more" button (measured live on
+# the sent page 2026-10-12). By 2026-11-29 the sent page had no button: it loads
+# more cards as an inner scroll container nears its bottom (window scrollHeight
+# 720, main scrollHeight 5055; scrolling that container took the page from 10
+# cards to dozens). Both are handled: a "Load more"/"Show more" button is clicked
+# when present (its visible text is the only signal, so the browser locale is
+# forced to en-US, see BrowserManager); otherwise every scrollable element that
+# holds or sits inside main is scrolled to its bottom. The caller reads main's
+# text length afterwards and stops once nothing more loads.
 _LOAD_MORE_LABELS = ("Load more", "Show more")
 _LOAD_MORE_JS = """({ labels }) => {
     const main = document.querySelector('main');
     if (!main) return null;
     const normalize = value => (value || '').replace(/\\s+/g, ' ').trim();
-    window.scrollTo(0, document.body.scrollHeight);
+    const before = main.innerText.length;
     const buttons = Array.from(main.querySelectorAll('button'))
         .filter(candidate => !candidate.disabled);
     const button = buttons.find(
@@ -130,10 +133,33 @@ _LOAD_MORE_JS = """({ labels }) => {
         const text = normalize(candidate.innerText || candidate.getAttribute('aria-label'));
         return labels.some(label => text.startsWith(label));
     });
-    if (!button) return null;
-    const before = main.innerText.length;
-    button.click();
-    return before;
+    if (button) {
+        button.click();
+        return before;
+    }
+    let scrolled = false;
+    const scrollable = element => {
+        const style = getComputedStyle(element);
+        return (style.overflowY === 'auto' || style.overflowY === 'scroll')
+            && element.scrollHeight > element.clientHeight + 50;
+    };
+    for (let node = main; node && node !== document.documentElement; node = node.parentElement) {
+        if (scrollable(node)) {
+            node.scrollTop = node.scrollHeight;
+            scrolled = true;
+        }
+    }
+    for (const node of main.querySelectorAll('*')) {
+        if (scrollable(node)) {
+            node.scrollTop = node.scrollHeight;
+            scrolled = true;
+        }
+    }
+    if (document.documentElement.scrollHeight > window.innerHeight + 50) {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        scrolled = true;
+    }
+    return scrolled ? before : null;
 }"""
 _MAIN_TEXT_LENGTH_JS = """() => {
     const main = document.querySelector('main');
@@ -141,7 +167,7 @@ _MAIN_TEXT_LENGTH_JS = """() => {
 }"""
 # Cards per "Load more" page, measured with the limit above.
 _CARDS_PER_PAGE = 10
-_LOAD_MORE_PAUSE = 1.5
+_LOAD_MORE_PAUSE = 2.0
 
 
 def invitation_manager_url(kind: InvitationKind) -> str:
@@ -254,9 +280,10 @@ class InvitationReader:
         return names if isinstance(names, dict) else {}
 
     async def _load_more_cards(self, limit: int) -> int:
-        """Click "Load more" until ``limit`` cards could be on the page.
+        """Click "Load more", or scroll to the bottom, until ``limit`` cards could be on the page.
 
-        Stops early when the button is gone or a click adds no text. Returns
+        Stops early when there is nothing to click or scroll, or a step adds no text
+        after a second pause. Returns
         the number of clicks that loaded something.
         """
         loaded = 0
@@ -268,6 +295,10 @@ class InvitationReader:
                 break
             await self._session.delay(_LOAD_MORE_PAUSE)
             after = await self._session.run_on_linkedin(_MAIN_TEXT_LENGTH_JS)
+            if isinstance(after, int) and after <= before:
+                # Infinite scroll can take longer than one pause to fetch.
+                await self._session.delay(_LOAD_MORE_PAUSE)
+                after = await self._session.run_on_linkedin(_MAIN_TEXT_LENGTH_JS)
             if not isinstance(after, int) or after <= before:
                 break
             loaded += 1

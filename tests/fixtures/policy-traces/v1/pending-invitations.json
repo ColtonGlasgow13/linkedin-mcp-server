@@ -93,14 +93,14 @@
       "call": "get_pending_invitations",
       "kind": "evaluate",
       "operation": "invitation_load_more",
-      "program_digest": "f3150805a547",
+      "program_digest": "4f13019830df",
       "section": "invitations"
     },
     {
       "call": "get_pending_invitations",
       "kind": "sleep",
       "reason": "sleep",
-      "seconds": 1.5,
+      "seconds": 2.0,
       "section": "invitations"
     },
     {
@@ -120,7 +120,7 @@
       "call": "get_pending_invitations",
       "kind": "evaluate",
       "operation": "invitation_load_more",
-      "program_digest": "f3150805a547",
+      "program_digest": "4f13019830df",
       "section": "invitations"
     },
     {
