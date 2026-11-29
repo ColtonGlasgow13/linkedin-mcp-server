@@ -93,7 +93,7 @@
       "call": "get_pending_invitations",
       "kind": "evaluate",
       "operation": "invitation_load_more",
-      "program_digest": "a2a7297120d8",
+      "program_digest": "f3150805a547",
       "section": "invitations"
     },
     {
@@ -120,7 +120,7 @@
       "call": "get_pending_invitations",
       "kind": "evaluate",
       "operation": "invitation_load_more",
-      "program_digest": "a2a7297120d8",
+      "program_digest": "f3150805a547",
       "section": "invitations"
     },
     {
