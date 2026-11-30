@@ -750,9 +750,17 @@ class TestWithdrawInvitation:
     """
 
     def _patches(
-        self, actions, signals, *, click=True, dialog=True, confirm="confirmed"
+        self,
+        actions,
+        signals,
+        *,
+        click=True,
+        dialog=True,
+        confirm="confirmed",
+        manager="not_listed",
     ):
         actions._mark_open_dialogs = AsyncMock()
+        actions._withdraw_from_sent_manager = AsyncMock(return_value=manager)
         return (
             patch.object(
                 actions,
@@ -859,7 +867,8 @@ class TestWithdrawInvitation:
             )
 
         assert result["status"] == "withdraw_failed"
-        assert "Nothing was withdrawn" in result["message"]
+        assert "Could not find or click the Pending control" in result["message"]
+        assert "fallback ended not_listed" in result["message"]
         dialog.assert_not_awaited()
         primary.assert_not_awaited()
 
@@ -933,6 +942,56 @@ class TestWithdrawInvitation:
         assert result["status"] == "withdraw_failed"
         assert result["withdrawn"] is False
         assert "still shows the invitation as pending" in result["message"]
+        manager = actions._withdraw_from_sent_manager
+        assert isinstance(manager, AsyncMock)
+        manager.assert_awaited_once_with("testuser")
+
+    async def test_still_pending_falls_back_to_the_sent_manager(self, mock_page):
+        """Measured live 2026-11-30: the profile dialog can report a withdraw
+        that never happens; the sent manager's card Withdraw takes."""
+        actions = _actions(
+            mock_page,
+            _reads(PENDING_TEXT, PENDING_TEXT, PENDING_TEXT, WITHDRAWN_TEXT),
+        )
+        p = self._patches(
+            actions,
+            [_PENDING, _PENDING, _PENDING, _CONNECTABLE],
+            manager="confirmed",
+        )
+        with p[0], p[1], p[2], p[3] as primary, p[4], p[5]:
+            result = await actions.withdraw_invitation(
+                "testuser", confirm_withdraw=True
+            )
+
+        assert result["status"] == "withdrawn"
+        assert result["withdrawn"] is True
+        assert "sent invitation manager" in result["message"]
+        primary.assert_awaited_once()
+
+    async def test_no_pending_control_falls_back_to_the_sent_manager(self, mock_page):
+        actions = _actions(mock_page, _reads(PENDING_TEXT, WITHDRAWN_TEXT))
+        p = self._patches(
+            actions, [_PENDING, _CONNECTABLE], click=False, manager="confirmed"
+        )
+        with p[0], p[1], p[2] as dialog, p[3] as primary, p[4], p[5]:
+            result = await actions.withdraw_invitation(
+                "testuser", confirm_withdraw=True
+            )
+
+        assert result["status"] == "withdrawn"
+        dialog.assert_not_awaited()
+        primary.assert_not_awaited()
+
+    async def test_still_pending_after_the_sent_manager_is_a_failure(self, mock_page):
+        actions = _actions(mock_page, _reads(*[PENDING_TEXT] * 5))
+        p = self._patches(actions, [_PENDING] * 5, manager="confirmed")
+        with p[0], p[1], p[2], p[3], p[4], p[5]:
+            result = await actions.withdraw_invitation(
+                "testuser", confirm_withdraw=True
+            )
+
+        assert result["status"] == "withdraw_failed"
+        assert "in the sent invitation manager" in result["message"]
 
     async def test_normalizes_a_profile_url(self, mock_page):
         read = _reads(PENDING_TEXT)
@@ -945,6 +1004,59 @@ class TestWithdrawInvitation:
 
         read.assert_awaited_once_with("testuser")
         assert result["url"] == "https://www.linkedin.com/in/testuser/"
+
+
+class TestWithdrawFromSentManager:
+    """The fallback route: the member's card in the sent invitation manager."""
+
+    def _setup(self, actions, tags, loads):
+        actions._navigator._navigate_to_page = AsyncMock()
+        actions._tag_sent_card_withdraw = AsyncMock(side_effect=tags)
+        actions._mark_open_dialogs = AsyncMock()
+        actions._withdraw_dialog_is_open = AsyncMock(return_value=True)
+        actions._confirm_withdraw_dialog = AsyncMock(return_value="confirmed")
+        return (
+            patch.object(PageSession, "run_on_linkedin", AsyncMock(side_effect=loads)),
+            patch.object(PageSession, "delay", new_callable=AsyncMock),
+        )
+
+    async def test_a_member_the_manager_never_lists_is_not_listed(self, mock_page):
+        actions = _actions(mock_page)
+        p = self._setup(actions, [{"found": False}] * 3, [100, 180, None])
+        with p[0], p[1]:
+            assert await actions._withdraw_from_sent_manager("testuser") == (
+                "not_listed"
+            )
+        actions._confirm_withdraw_dialog.assert_not_awaited()
+
+    async def test_an_unidentified_control_clicks_nothing(self, mock_page):
+        actions = _actions(mock_page)
+        p = self._setup(actions, [{"found": True, "controls": 2}], [])
+        with p[0], p[1]:
+            assert await actions._withdraw_from_sent_manager("testuser") == (
+                "no_control"
+            )
+        actions._mark_open_dialogs.assert_not_awaited()
+        actions._confirm_withdraw_dialog.assert_not_awaited()
+
+    async def test_loads_cards_until_the_member_shows_then_confirms(self, mock_page):
+        actions = _actions(mock_page)
+        p = self._setup(
+            actions,
+            [{"found": False}, {"found": True, "tagged": True}],
+            [100, 180],
+        )
+        control = held_in(MagicMock())
+        control.click = AsyncMock()
+        located = MagicMock()
+        located.first = control
+        mock_page.locator = MagicMock(return_value=located)
+        with p[0], p[1]:
+            assert await actions._withdraw_from_sent_manager("testuser") == (
+                "confirmed"
+            )
+        control.click.assert_awaited_once()
+        actions._confirm_withdraw_dialog.assert_awaited_once()
 
 
 class TestInviteDialog:

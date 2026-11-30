@@ -41,6 +41,13 @@ from linkedin_mcp_server.core.destination import (
 from linkedin_mcp_server.core.exceptions import OffLinkedInLandingError
 import linkedin_mcp_server.linkedin.connection as connection
 from linkedin_mcp_server.linkedin.connection import ActionSignals
+from linkedin_mcp_server.linkedin.invitations import (
+    _LOAD_MORE_JS,
+    _LOAD_MORE_LABELS,
+    _LOAD_MORE_PAUSE,
+    _MAIN_TEXT_LENGTH_JS,
+    invitation_manager_url,
+)
 from linkedin_mcp_server.linkedin.identifiers import (
     normalize_person_identifier,
     person_profile_url,
@@ -494,6 +501,66 @@ TAG_WITHDRAW_CONFIRM_JS = (
 )
 
 
+# The sent invitation manager's own Withdraw control, for one member. Measured
+# live 2026-11-30: on some profiles the Pending -> Withdraw dialog reports
+# "Invitation ... withdrawn." and LinkedIn's server request returns no errors,
+# yet the invitation stays pending on both the profile and the sent manager;
+# the same member's card Withdraw in the sent manager removes it. Each card is
+# the closest role="listitem" of a photo-only /in/<username>/ anchor, and it
+# holds one labeled Withdraw control (an anchor, not a button) besides its
+# profile links; the single visible button or non-profile anchor in the card
+# carrying text is tagged for a trusted click.
+# Structure only: nothing is tagged unless exactly one such control exists.
+_SENT_CARD_WITHDRAW_ATTR = "data-mcp-sent-card-withdraw"
+TAG_SENT_CARD_WITHDRAW_JS = (
+    r"""
+((username) => {
+"""
+    + _VISIBLE_FN_JS
+    + r"""
+  for (const el of document.querySelectorAll('["""
+    + _SENT_CARD_WITHDRAW_ATTR
+    + r"""]')) {
+    el.removeAttribute('"""
+    + _SENT_CARD_WITHDRAW_ATTR
+    + r"""');
+  }
+  const main = document.querySelector('main');
+  if (!main) return {found: false, tagged: false};
+  const wanted = '/in/' + username.toLowerCase();
+  const slug = (anchor) => {
+    try {
+      return decodeURIComponent(anchor.pathname).replace(/\/+$/, '').toLowerCase();
+    } catch (e) {
+      return anchor.pathname.replace(/\/+$/, '').toLowerCase();
+    }
+  };
+  const cards = new Set();
+  for (const anchor of main.querySelectorAll('a[href*="/in/"]')) {
+    if (slug(anchor) !== wanted) continue;
+    const card = anchor.closest('[role="listitem"]');
+    if (card) cards.add(card);
+  }
+  if (cards.size !== 1) return {found: cards.size > 0, cards: cards.size, tagged: false};
+  const card = [...cards][0];
+  const controls = [
+    ...card.querySelectorAll('button, [role="button"], a:not([href*="/in/"])'),
+  ].filter(
+    (b) => visible(b) && (b.innerText || '').trim()
+  );
+  if (controls.length !== 1) return {found: true, controls: controls.length, tagged: false};
+  controls[0].setAttribute('"""
+    + _SENT_CARD_WITHDRAW_ATTR
+    + r"""', '');
+  return {found: true, controls: 1, tagged: true};
+})
+"""
+)
+# Load-more steps before the sent manager is taken not to list the member:
+# ten cards a step covers 500 pending invitations.
+_SENT_MANAGER_MAX_STEPS = 50
+
+
 def _connection_result(
     url: str,
     status: str,
@@ -855,6 +922,88 @@ class ConnectionActions:
                 return "stayed_open"
             await asyncio.sleep(0.25)
         return "confirmed"
+
+    async def _tag_sent_card_withdraw(self, username: str) -> dict[str, Any]:
+        try:
+            tag = await self._session.run_on_linkedin(
+                TAG_SENT_CARD_WITHDRAW_JS, username
+            )
+        except OffLinkedInLandingError:
+            raise
+        except Exception:
+            logger.debug("Tagging the sent card Withdraw failed", exc_info=True)
+            return {}
+        return tag if isinstance(tag, dict) else {}
+
+    async def _withdraw_from_sent_manager(self, username: str) -> str:
+        """Withdraw through the member's card in the sent invitation manager.
+
+        Returns ``"confirmed"`` when the card's withdraw dialog was confirmed
+        and closed, ``"not_listed"`` when the manager has no card for the
+        member, ``"no_control"`` when the card's Withdraw control could not be
+        identified or clicked, ``"no_dialog"`` when the click opened no dialog,
+        and the confirm step's ``"no_button"`` or ``"stayed_open"``. Nothing is
+        withdrawn before the dialog's primary button.
+        """
+        await self._navigator._navigate_to_page(invitation_manager_url("sent"))
+        tag: dict[str, Any] = {}
+        for _ in range(_SENT_MANAGER_MAX_STEPS):
+            tag = await self._tag_sent_card_withdraw(username)
+            if tag.get("tagged") or tag.get("found"):
+                break
+            before = await self._session.run_on_linkedin(
+                _LOAD_MORE_JS, {"labels": list(_LOAD_MORE_LABELS)}
+            )
+            if before is None:
+                break
+            await self._session.delay(_LOAD_MORE_PAUSE)
+            after = await self._session.run_on_linkedin(_MAIN_TEXT_LENGTH_JS)
+            if isinstance(after, int) and after <= before:
+                await self._session.delay(_LOAD_MORE_PAUSE)
+                after = await self._session.run_on_linkedin(_MAIN_TEXT_LENGTH_JS)
+            if not isinstance(after, int) or after <= before:
+                tag = await self._tag_sent_card_withdraw(username)
+                break
+        if not tag.get("found"):
+            return "not_listed"
+        if not tag.get("tagged"):
+            logger.warning(
+                "Sent card Withdraw not identified for %s: %s", username, tag
+            )
+            return "no_control"
+        await self._mark_open_dialogs()
+        try:
+            async with linkedin_element(
+                self._session.page.locator(f"[{_SENT_CARD_WITHDRAW_ATTR}]").first,
+                timeout=5000,
+            ) as control:
+                await control.click(timeout=5000)
+        except OffLinkedInLandingError:
+            raise
+        except Exception:
+            logger.warning("Sent card Withdraw click failed", exc_info=True)
+            return "no_control"
+        if not await self._withdraw_dialog_is_open():
+            return "no_dialog"
+        return await self._confirm_withdraw_dialog()
+
+    async def _settled_state(self, username: str, state: str) -> tuple[str, str]:
+        """Re-read the profile's state, with one settle retry while pending.
+
+        An immediate re-read can still render the old top card.
+        """
+        verified_text = ""
+        verified_state = state
+        for attempt in range(2):
+            if attempt:
+                await asyncio.sleep(3.0)
+            verified = await self._read_main_profile(username)
+            verified_text = verified.get("sections", {}).get("main_profile", "")
+            verified_signals = await self._read_action_signals(username)
+            verified_state = connection.detect_connection_state(verified_signals)
+            if verified_state != "pending":
+                break
+        return verified_state, verified_text
 
     async def _read_action_signals(self, username: str) -> ActionSignals:
         """Read locale-independent structural signals for a profile's
@@ -1383,56 +1532,75 @@ class ConnectionActions:
             )
 
         await self._mark_open_dialogs()
+        profile_route = "clicked"
         if not await self._click_pending_withdraw():
-            return _withdraw_result(
-                url,
-                "withdraw_failed",
-                "Could not find or click the Pending control. Nothing was withdrawn.",
-                profile=page_text,
-            )
-        if not await self._withdraw_dialog_is_open():
-            return _withdraw_result(
-                url,
-                "withdraw_failed",
-                "LinkedIn did not open the withdraw dialog. Nothing was withdrawn.",
-                profile=page_text,
-            )
-        confirmed = await self._confirm_withdraw_dialog()
-        if confirmed != "confirmed":
-            await self._dismiss_dialog()
-            message = (
-                "Could not confirm the withdraw dialog. Nothing was withdrawn."
-                if confirmed == "no_button"
-                else "Clicked the withdraw dialog's confirm button, but the "
-                "dialog stayed open. Nothing was withdrawn."
-            )
-            return _withdraw_result(url, "withdraw_failed", message, profile=page_text)
+            profile_route = "no_pending_control"
+        elif not await self._withdraw_dialog_is_open():
+            profile_route = "no_dialog"
+        else:
+            confirmed = await self._confirm_withdraw_dialog()
+            if confirmed != "confirmed":
+                await self._dismiss_dialog()
+                message = (
+                    "Could not confirm the withdraw dialog. Nothing was withdrawn."
+                    if confirmed == "no_button"
+                    else "Clicked the withdraw dialog's confirm button, but the "
+                    "dialog stayed open. Nothing was withdrawn."
+                )
+                return _withdraw_result(
+                    url, "withdraw_failed", message, profile=page_text
+                )
 
-        # The same settle retry as the accept path: an immediate re-read can
-        # still render the old top card.
-        verified_text = ""
-        verified_state = state
-        for attempt in range(2):
-            if attempt:
-                await asyncio.sleep(3.0)
-            verified = await self._read_main_profile(username)
-            verified_text = verified.get("sections", {}).get("main_profile", "")
-            verified_signals = await self._read_action_signals(username)
-            verified_state = connection.detect_connection_state(verified_signals)
+        verified_state, verified_text = state, ""
+        if profile_route == "clicked":
+            verified_state, verified_text = await self._settled_state(username, state)
             if verified_state != "pending":
-                break
+                return _withdraw_result(
+                    url,
+                    "withdrawn",
+                    f"Invitation withdrawn. State after withdraw: {verified_state}.",
+                    withdrawn=True,
+                    profile=verified_text or page_text,
+                )
+
+        # The profile route did not take (see TAG_SENT_CARD_WITHDRAW_JS): use
+        # the member's card in the sent invitation manager.
+        logger.info(
+            "Profile withdraw for %s ended %s; trying the sent manager",
+            username,
+            profile_route if profile_route != "clicked" else "still pending",
+        )
+        manager_route = await self._withdraw_from_sent_manager(username)
+        if manager_route != "confirmed":
+            await self._dismiss_dialog()
+            reasons = {
+                "no_pending_control": "Could not find or click the Pending control",
+                "no_dialog": "LinkedIn did not open the withdraw dialog",
+                "clicked": "Confirmed the withdraw dialog, but the profile still "
+                "shows the invitation as pending",
+            }
+            return _withdraw_result(
+                url,
+                "withdraw_failed",
+                f"{reasons[profile_route]}, and the sent invitation manager "
+                f"fallback ended {manager_route}.",
+                profile=verified_text or page_text,
+            )
+        verified_state, verified_text = await self._settled_state(username, state)
         if verified_state == "pending":
             return _withdraw_result(
                 url,
                 "withdraw_failed",
-                "Confirmed the withdraw dialog, but the profile still shows the "
-                "invitation as pending.",
+                "Confirmed the withdraw dialog on the profile and in the sent "
+                "invitation manager, but the profile still shows the invitation "
+                "as pending.",
                 profile=verified_text or page_text,
             )
         return _withdraw_result(
             url,
             "withdrawn",
-            f"Invitation withdrawn. State after withdraw: {verified_state}.",
+            "Invitation withdrawn through the sent invitation manager. State "
+            f"after withdraw: {verified_state}.",
             withdrawn=True,
             profile=verified_text or page_text,
         )

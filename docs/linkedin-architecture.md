@@ -19,7 +19,7 @@ a page-owning collaborator.
 | `capture` | `CaptureMode`, `CapturePlan`, `OverlayRootNotFoundError`, `RATE_LIMIT_RETRY_DELAY`, `SectionCapture`, `capture_plan_for_url()` | `page-owning` |
 | `company` | `CompanyReader` | `browser-free` |
 | `connection` | `ActionSignals`, `ConnectionState`, `detect_connection_state()` | `browser-free` |
-| `connection_actions` | `ACTION_SIGNALS_JS`, `CLICK_INCOMING_ACCEPT_JS`, `CLICK_PENDING_WITHDRAW_JS`, `ConnectionActions`, `MARK_OPEN_DIALOGS_JS`, `NEW_DIALOG_OPEN_JS`, `OPEN_MORE_BUTTON_JS`, `ReadMainProfile`, `TAG_WITHDRAW_CONFIRM_JS` | `page-owning` |
+| `connection_actions` | `ACTION_SIGNALS_JS`, `CLICK_INCOMING_ACCEPT_JS`, `CLICK_PENDING_WITHDRAW_JS`, `ConnectionActions`, `MARK_OPEN_DIALOGS_JS`, `NEW_DIALOG_OPEN_JS`, `OPEN_MORE_BUTTON_JS`, `ReadMainProfile`, `TAG_SENT_CARD_WITHDRAW_JS`, `TAG_WITHDRAW_CONFIRM_JS` | `page-owning` |
 | `content` | `PageContentReader` | `page-owning` |
 | `contracts` | `ExtractedSection`, `FilterValidationError`, `RATE_LIMITED_SECTION_TEXT`, `SEND_INTERRUPTED_WARNING`, `before_the_reply_deadline()`, `message_action_result()`, `normalize_message_text()`, `rate_limited_section_error()`, `refuse_an_invalid_message()` | `browser-free` |
 | `conversations` | `ConversationReader`, `strip_select_conversation_prefix()` | `page-owning` |
@@ -48,7 +48,7 @@ a page-owning collaborator.
 - `capture` -> `content`, `contracts`, `feed_payload`, `link_metadata`, `navigation`, `session`, `text`
 - `company` -> `capture`, `contracts`, `fields`, `identifiers`, `link_metadata`, `search_urls`, `session`
 - `connection` -> _(none)_
-- `connection_actions` -> `connection`, `identifiers`, `navigation`, `session`
+- `connection_actions` -> `connection`, `identifiers`, `invitations`, `navigation`, `session`
 - `content` -> `session`, `text`
 - `contracts` -> `identifiers`, `link_metadata`
 - `conversations` -> `content`, `identifiers`, `link_metadata`, `navigation`, `profile_page`, `session`, `text`
