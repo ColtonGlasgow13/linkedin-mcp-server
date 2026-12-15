@@ -13,6 +13,7 @@ from .destination import is_another_site, is_linkedin_landing, raise_if_off_link
 from .exceptions import (
     AccountRestrictedError,
     AuthenticationError,
+    BrowserTabLostError,
     ElementNotFoundError,
     LinkedInOperationError,
     NetworkError,
@@ -57,6 +58,7 @@ __all__ = [
     "AccountRestrictedError",
     "AuthenticationError",
     "BrowserManager",
+    "BrowserTabLostError",
     "await_deferring_cancels",
     "detect_auth_barrier",
     "detect_auth_barrier_quick",

@@ -21,8 +21,10 @@ from linkedin_mcp_server.core.destination import (
     raise_if_off_linkedin,
 )
 from linkedin_mcp_server.core.exceptions import (
+    BrowserTabLostError,
     LinkedInOperationError,
     OffLinkedInLandingError,
+    is_frame_detached,
 )
 from linkedin_mcp_server.error_diagnostics import build_issue_diagnostics
 from linkedin_mcp_server.linkedin.content import PageContentReader
@@ -301,6 +303,8 @@ class SectionCapture:
                 # A redirect landing mid-read destroys the context under
                 # whichever read was running, and that read's error would be
                 # recorded instead of where the page went.
+                if is_frame_detached(e):
+                    raise BrowserTabLostError() from e
                 landed = self._session.page.url
                 if is_another_site(landed):
                     raise_if_off_linkedin(landed)

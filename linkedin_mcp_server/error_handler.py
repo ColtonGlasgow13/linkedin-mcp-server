@@ -19,6 +19,7 @@ from linkedin_mcp_server.core.exceptions import (
     AccountRestrictedError,
     InvalidReferenceError,
     AuthenticationError,
+    BrowserTabLostError,
     ElementNotFoundError,
     LinkedInOperationError,
     NetworkError,
@@ -257,6 +258,13 @@ def raise_tool_error(exception: Exception, context: str = "") -> NoReturn:
     # Also ahead of NetworkError, whose generic text drops the one useful fact:
     # where the browser landed. No issue diagnostics, following
     # ProxyConnectionError: a portal on the user's network is not a bug.
+    # Ahead of OffLinkedInLandingError: a detached frame leaves `page.url` on
+    # whatever subframe took the main frame's place, which looks like another
+    # site and is not one. Reporting it as a portal stops callers for nothing.
+    elif isinstance(exception, BrowserTabLostError):
+        logger.warning("Browser tab lost its page%s: %s", ctx, exception)
+        raise ToolError(str(exception)) from exception
+
     elif isinstance(exception, OffLinkedInLandingError):
         logger.warning("Navigation ended off LinkedIn%s: %s", ctx, exception)
         raise ToolError(str(exception)) from exception

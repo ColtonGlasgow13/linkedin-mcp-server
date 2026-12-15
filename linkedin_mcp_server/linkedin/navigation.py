@@ -18,7 +18,11 @@ from linkedin_mcp_server.core.destination import (
     is_linkedin_landing,
     raise_if_off_linkedin,
 )
-from linkedin_mcp_server.core.exceptions import AuthenticationError
+from linkedin_mcp_server.core.exceptions import (
+    AuthenticationError,
+    BrowserTabLostError,
+    is_frame_detached,
+)
 from linkedin_mcp_server.core.proxy_errors import (
     NAVIGATION_BUDGET_MS,
     goto_reporting_proxy_errors,
@@ -229,6 +233,12 @@ class PageNavigator:
                 # password in trace.jsonl. Converting here also keeps a proxy
                 # outage from being reported as a LinkedIn navigation problem.
                 raise_if_proxy_error(exc)
+                # Ahead of the remember-me click and the barrier checks, which
+                # would read the subframe now standing in for the page. Logged
+                # first so the subframe it landed on is still on record.
+                if is_frame_detached(exc):
+                    await self._log_navigation_failure(url, wait_until, exc, hops)
+                    raise BrowserTabLostError() from redacted_copy(exc)
                 if allow_remember_me and await resolve_remember_me_prompt(page):
                     await stabilize_navigation(
                         f"remember-me resolution for {url}", logger

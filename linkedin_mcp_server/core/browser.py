@@ -788,6 +788,31 @@ class BrowserManager:
         """
         return self._close_confirmed
 
+    async def replace_page(self) -> Page:
+        """Open a fresh tab in the same context and retire the current one.
+
+        For a tab whose main frame was detached (see
+        :class:`~linkedin_mcp_server.core.exceptions.BrowserTabLostError`):
+        the context, its cookies and the session are fine, only the tab is
+        not. The new tab is opened before the old one closes, so the context
+        never drops to no pages and Chromium has no reason to exit. A windowless
+        launch gets a hidden page again, the same way :meth:`start` made it.
+        """
+        if self._context is None or self._page is None:
+            raise RuntimeError("Browser not started; nothing to replace.")
+        old = self._page
+        fresh = await self._context.new_page()
+        if self._windowless:
+            fresh = await open_hidden_page(self._context, fresh)
+        self._page = fresh
+        try:
+            if not old.is_closed():
+                await asyncio.wait_for(old.close(), timeout=_CLEANUP_TIMEOUT_SECONDS)
+        except Exception:
+            logger.debug("Could not close the lost tab", exc_info=True)
+        logger.warning("Replaced a browser tab whose page was detached")
+        return fresh
+
     @property
     def page(self) -> Page:
         if not self._page:

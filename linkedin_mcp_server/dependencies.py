@@ -18,12 +18,18 @@ from linkedin_mcp_server.bootstrap import (
     invalidate_browser_setup,
 )
 from linkedin_mcp_server.core import BrowserManager
-from linkedin_mcp_server.core.exceptions import AuthenticationError, NetworkError
+from linkedin_mcp_server.core.exceptions import (
+    AuthenticationError,
+    BrowserTabLostError,
+    NetworkError,
+    is_frame_detached,
+)
 from linkedin_mcp_server.drivers.browser import (
     close_browser,
     close_unusable_browser,
     ensure_authenticated,
     get_or_create_browser,
+    replace_lost_tab,
 )
 from linkedin_mcp_server.error_handler import raise_tool_error
 from linkedin_mcp_server.exceptions import (
@@ -165,6 +171,30 @@ async def handle_auth_error(
     )  # always raises
 
 
+# Tools with ``readOnlyHint`` set, which :func:`tool_errors` may run a second
+# time after a lost tab. Kept in step with the annotations by a test.
+READ_ONLY_TOOLS = frozenset(
+    {
+        "get_company_employees",
+        "get_company_posts",
+        "get_company_profile",
+        "get_feed",
+        "get_inbox",
+        "get_job_apply_url",
+        "get_job_details",
+        "get_my_profile",
+        "get_pending_invitations",
+        "get_person_profile",
+        "get_saved_jobs",
+        "get_sidebar_profiles",
+        "search_companies",
+        "search_jobs",
+        "search_people",
+        "search_posts",
+    }
+)
+
+
 def tool_errors[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
     """Shape a tool's failures for the client, and start a login on a dead session.
 
@@ -175,20 +205,43 @@ def tool_errors[**P, R](fn: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[
     """
     signature = inspect.signature(fn)
 
+    # A read can simply run again on a fresh tab; anything that may have
+    # clicked, sent or withdrawn something before the tab was lost must not.
+    retries_on_tab_loss = fn.__name__ in READ_ONLY_TOOLS
+
     @functools.wraps(fn)
     async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        try:
-            return await fn(*args, **kwargs)
-        except AuthenticationError as e:
-            # Bound rather than read from kwargs: FastMCP passes every argument
-            # by keyword, but a direct caller may pass ctx by position.
-            ctx = signature.bind_partial(*args, **kwargs).arguments.get("ctx")
+        attempts = 2 if retries_on_tab_loss else 1
+        for attempt in range(attempts):
             try:
-                await handle_auth_error(e, ctx)
-            except Exception as relogin_exc:
-                raise_tool_error(relogin_exc, wrapper.__name__)
-        except Exception as e:
-            raise_tool_error(e, wrapper.__name__)
+                return await fn(*args, **kwargs)
+            except AuthenticationError as e:
+                # Bound rather than read from kwargs: FastMCP passes every
+                # argument by keyword, but a direct caller may pass ctx by
+                # position.
+                ctx = signature.bind_partial(*args, **kwargs).arguments.get("ctx")
+                try:
+                    await handle_auth_error(e, ctx)
+                except Exception as relogin_exc:
+                    raise_tool_error(relogin_exc, wrapper.__name__)
+            except Exception as e:
+                if not is_frame_detached(e):
+                    raise_tool_error(e, wrapper.__name__)
+                # Whatever the tool turned it into, an off-LinkedIn landing
+                # included: the address it saw was the subframe's.
+                replaced = await replace_lost_tab()
+                if replaced and attempt + 1 < attempts:
+                    logger.warning(
+                        "%s lost its browser tab; retrying once on a fresh tab",
+                        wrapper.__name__,
+                    )
+                    continue
+                lost = BrowserTabLostError(retried=attempt > 0)
+                try:
+                    raise lost from e
+                except BrowserTabLostError as reported:
+                    raise_tool_error(reported, wrapper.__name__)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     return wrapper
 

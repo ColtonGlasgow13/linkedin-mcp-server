@@ -904,6 +904,26 @@ async def _create_browser_locked() -> BrowserManager:
     return _browser
 
 
+async def replace_lost_tab() -> bool:
+    """Swap the cached browser's tab for a fresh one after a detached frame.
+
+    Returns whether a tab was replaced. Nothing is launched: with no cached
+    browser there is no tab to replace, and the next call starts one anyway.
+    A failure is logged, not raised, so the caller still reports the original
+    problem rather than this one.
+    """
+    browser = _browser
+    if browser is None:
+        return False
+    try:
+        await browser.replace_page()
+        _apply_browser_settings(browser)
+    except Exception:
+        logger.warning("Could not replace the lost browser tab", exc_info=True)
+        return False
+    return True
+
+
 async def close_browser() -> None:
     """Close the browser, releasing the profile once Chromium is confirmed gone.
 

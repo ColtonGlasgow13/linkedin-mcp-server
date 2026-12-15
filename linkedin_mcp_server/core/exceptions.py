@@ -106,6 +106,47 @@ class OffLinkedInLandingError(NetworkError):
         self.landed_on = landed_on
 
 
+class BrowserTabLostError(NetworkError):
+    """The browser tab's frame was detached under a navigation or a read.
+
+    Seen on LinkedIn pages that embed cross-origin frames (an invisible
+    reCAPTCHA Enterprise anchor, a CDN beacon): the page's main frame ends up
+    bound to one of those subframes, and once it goes away every ``goto`` on
+    the tab fails with "Frame was detached" and ``page.url`` names the
+    subframe. Neither LinkedIn nor the network refused anything, and a fresh
+    tab in the same context loads fine, so this must never read as a CAPTCHA
+    or a captive portal: callers that stop on those would stop for nothing.
+    """
+
+    def __init__(self, retried: bool = False):
+        detail = (
+            "It happened again on a fresh tab, which has been replaced too. "
+            if retried
+            else "The tab has been replaced. "
+        )
+        super().__init__(
+            "The browser tab lost its page mid-navigation (Chromium detached "
+            "the frame). This is a browser glitch, not a LinkedIn block, "
+            "CAPTCHA or network problem, and the stored LinkedIn session was "
+            f"kept. {detail}Run the tool again."
+        )
+        self.retried = retried
+
+
+def is_frame_detached(exc: BaseException | None) -> bool:
+    """Whether *exc*, or anything it was raised from, is a detached frame."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, BrowserTabLostError):
+            return True
+        message = str(exc).lower()
+        if "frame was detached" in message or "frame has been detached" in message:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 class PageReadError(LinkedInOperationError):
     """Raised when reading a page fails for various reasons."""
 
